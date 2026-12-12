@@ -1,0 +1,73 @@
+name: operator-docker
+# On each push: the command checked (bash -n, shellcheck errors, dry runs with operator-full's clone),
+# the package built. By hand (workflow_dispatch): the image of a profile, pushed to ghcr.io.
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      profil:
+        description: "the image's profile: dsp, grgsm or full"
+        default: "full"
+      arch:
+        description: "amd64 or arm64 (arm64: buildx and qemu on the runner, long)"
+        default: "amd64"
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with: { repository: bbaranoff/operator-full, path: operator-full }
+      - name: Syntax
+        run: |
+          bash -n operator-docker; sh -n osmo-build-docker
+          sudo apt-get install -y -q shellcheck
+          shellcheck -S error operator-docker
+      - name: Help, check and dry runs
+        env: { OPERATOR_FULL: "${{ github.workspace }}/operator-full/operator-full" }
+        run: |
+          ./operator-docker --help | grep -q 'operator-full docker'
+          ./operator-docker check || true
+          for p in dsp grgsm full; do ./operator-docker $p --save --dry-run; done
+          ./operator-docker dsp --arch arm64 --dry-run
+          ! ./operator-docker --image 'A;b' --dry-run
+          ./osmo-build-docker dsp --dry-run | grep -q 'operator-full docker'
+
+  paquet:
+    runs-on: ubuntu-24.04
+    needs: check
+    steps:
+      - uses: actions/checkout@v4
+      - name: dpkg-buildpackage
+        run: |
+          sudo apt-get install -y -q debhelper
+          dpkg-buildpackage -us -uc -b -d
+          mkdir -p debs; cp ../*.deb debs/
+          dpkg-deb -f debs/*.deb Package Depends; dpkg-deb -c debs/*.deb | grep -E 'usr/bin/(operator-docker|osmo-build-docker)'
+      - uses: actions/upload-artifact@v4
+        with: { name: operator-docker-deb, path: debs/*.deb }
+
+  image:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    needs: check
+    timeout-minutes: 300
+    permissions: { contents: read, packages: write }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with: { repository: bbaranoff/operator-full, path: operator-full }
+      - name: qemu (arm64)
+        if: inputs.arch == 'arm64'
+        run: sudo apt-get install -y -q qemu-user-static
+      - name: operator-docker ${{ inputs.profil }} (${{ inputs.arch }})
+        run: OPERATOR_FULL="$PWD/operator-full/operator-full" ./operator-docker "${{ inputs.profil }}" --arch "${{ inputs.arch }}" --image "ghcr.io/bbaranoff/operator-full:${{ inputs.profil }}-${{ inputs.arch }}" --sortie "$RUNNER_TEMP/docker"
+      - name: Push to ghcr.io
+        run: |
+          echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          docker push "ghcr.io/bbaranoff/operator-full:${{ inputs.profil }}-${{ inputs.arch }}"
+      - name: Logs
+        if: always()
+        run: tail -n 60 "$RUNNER_TEMP"/docker/logs/*.log 2>/dev/null || true

@@ -1,0 +1,25 @@
+Source: operator-docker
+Section: admin
+Priority: optional
+Maintainer: bbaranoff <bastienbaranoff@hotmail.fr>
+Build-Depends: debhelper-compat (= 13)
+Standards-Version: 4.6.2
+Homepage: https://github.com/bbaranoff/operator-docker
+Rules-Requires-Root: no
+
+Package: operator-docker
+Architecture: all
+Depends: ${misc:Depends}, docker.io | docker-ce, git, ca-certificates
+Recommends: docker-buildx | docker-buildx-plugin
+Suggests: qemu-user-static, operator-dsp, operator-iso, operator-arm
+Description: Build the Docker image of the GSM bench from the packages of the PPA
+ The operator-docker command builds a Docker image (ubuntu:24.04) of the
+ bench for one profile: dsp (operator-dsp), grgsm (operator-grgsm) or full
+ (operator-full), for amd64 or arm64. It checks the machine (docker and its
+ daemon, buildx and qemu-user-static for another architecture), calls
+ « operator-full docker » (the build module's CIBLE=docker: its Dockerfile
+ installs the profile's metapackage from the PPA), and with --save writes
+ the image as a .tar.gz with its SHA256SUMS.
+ .
+ osmo-build-docker is the same command, under the name of osmo-operator's
+ Docker build.

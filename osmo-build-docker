@@ -1,0 +1,4 @@
+#!/bin/sh
+# osmo-build-docker - the name of osmo-operator's Docker build (build.sh, make-docker-image.sh), now operator-docker
+# (same arguments: operator-docker --help)
+exec "$(dirname "$(readlink -f "$0")")/operator-docker" "$@"

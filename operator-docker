@@ -1,0 +1,99 @@
+#!/bin/bash
+# operator-docker - the Docker image of the GSM bench (ubuntu:24.04), built from the packages of the PPA.
+#   It checks this machine (docker, its daemon, buildx and qemu-user-static for another architecture),
+#   then calls « operator-full docker » (the build module's CIBLE=docker: its Dockerfile installs the
+#   profile's metapackage from ppa:pl4ystore/ppa; nothing is compiled when the PPA has the packages).
+#
+#   operator-docker [dsp|grgsm|full] [--image NAME] [--arch amd64|arm64] [--save] [--sortie DIR]
+#        default full, NAME operator-full:<profile>, the host's architecture, DIR ./docker (the logs)
+#        --save: also DIR/<name>.tar.gz (docker save) and its SHA256SUMS, to carry the image elsewhere
+#                (docker load < <name>.tar.gz)
+#   operator-docker check     the machine: what is missing, nothing is done
+#   operator-docker --dry-run the steps, nothing is done
+#   operator-docker --help    this text
+#   osmo-build-docker         the same command
+#
+# Root, or a member of the docker group. Then: docker run --rm -it NAME
+# The operator-full command: the one in the PATH (package operator-dsp), else $OPERATOR_FULL, else a
+# clone of github.com/bbaranoff/operator-full kept in ~/.cache/operator-docker.
+set -euo pipefail
+SELF="$(readlink -f "${BASH_SOURCE[0]}")"
+DISQUE_MIN_GO=15          # the layers of full (GNU Radio, QEMU, the modules)
+
+aide() { awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' "$SELF"; }
+DRY=0
+faire() { printf '  + %s\n' "$*"; [ "$DRY" = 1 ] || "$@"; }
+etape() { printf '\n== %s\n' "$*"; }
+
+operator_full() {
+    if [ -n "${OPERATOR_FULL:-}" ]; then echo "$OPERATOR_FULL"; return; fi
+    if command -v operator-full >/dev/null; then command -v operator-full; return; fi
+    local c="${XDG_CACHE_HOME:-$HOME/.cache}/operator-docker/operator-full"
+    if [ -d "$c/.git" ]; then faire git -C "$c" pull -q --ff-only >&2
+    else faire git clone -q --depth 1 "${DEPOTS_URL:-https://github.com/bbaranoff}/operator-full" "$c" >&2 \
+             || { echo "operator-docker : operator-full introuvable (sudo apt install operator-dsp, ou OPERATOR_FULL=/chemin/operator-full)" >&2; exit 1; }; fi
+    echo "$c/operator-full"
+}
+
+hote_arch() { case "$(uname -m)" in x86_64) echo amd64 ;; aarch64) echo arm64 ;; *) uname -m ;; esac; }
+disque_go() { df -BG --output=avail "$1" | tail -1 | tr -dc 0-9; }
+verifier() {   # ARCH; 0: ready
+    local arch="$1" ok=0 racine libre
+    if ! command -v docker >/dev/null; then echo "  manque : docker (sudo apt install docker.io)"; return 1; fi
+    if docker info >/dev/null 2>&1; then echo "  docker : $(docker version -f '{{.Server.Version}}' 2>/dev/null || echo ok)"
+    else echo "  docker : le démon ne répond pas, ou pas le droit (root, ou le groupe docker : sudo usermod -aG docker $USER)"; ok=1; fi
+    if [ -n "$arch" ] && [ "$arch" != "$(hote_arch)" ]; then
+        docker buildx version >/dev/null 2>&1 && echo "  buildx : ok" || { echo "  manque : buildx (sudo apt install docker-buildx)"; ok=1; }
+        [ -e "/proc/sys/fs/binfmt_misc/qemu-${arch/arm64/aarch64}" ] && echo "  binfmt : qemu-${arch/arm64/aarch64}" \
+            || { echo "  manque : qemu-${arch/arm64/aarch64} dans binfmt_misc (sudo apt install qemu-user-static)"; ok=1; }
+    fi
+    racine="$(docker info -f '{{.DockerRootDir}}' 2>/dev/null || echo /var/lib/docker)"; [ -d "$racine" ] || racine=/
+    libre="$(disque_go "$racine" 2>/dev/null || disque_go /)"
+    if [ "${libre:-0}" -ge "$DISQUE_MIN_GO" ]; then echo "  disque ($racine) : ${libre} Go libres"
+    else echo "  disque ($racine) : ${libre:-?} Go libres, il en faut ${DISQUE_MIN_GO}"; ok=1; fi
+    return $ok
+}
+
+sauver() {   # IMAGE DIR
+    local f; f="$2/$(echo "$1" | tr ':/' '__').tar.gz"
+    etape "docker save : $f"
+    if [ "$DRY" = 1 ]; then echo "  + docker save $1 | gzip > $f; sha256sum > $2/SHA256SUMS"; return 0; fi
+    docker save "$1" | gzip -1 > "$f"
+    ( cd "$2" && sha256sum "$(basename "$f")" > SHA256SUMS )
+    echo "  $(du -h "$f" | cut -f1)  $f"; echo "  ailleurs : docker load < $(basename "$f")"
+}
+
+profil=full; sortie="$PWD/docker"; image=""; arch=""; sauve=0; cmd=build
+while [ $# -gt 0 ]; do
+    case "$1" in
+        dsp|grgsm|full) profil="$1" ;;
+        check)     cmd=check ;;
+        --image)   image="${2:?--image NOM}"; shift ;;
+        --image=*) image="${1#--image=}" ;;
+        --arch)    arch="${2:?--arch amd64|arm64}"; shift ;;
+        --arch=*)  arch="${1#--arch=}" ;;
+        --save)    sauve=1 ;;
+        --sortie)  sortie="${2:?--sortie DIR}"; shift ;;
+        --sortie=*) sortie="${1#--sortie=}" ;;
+        --dry-run) DRY=1 ;;
+        -h|--help|help) aide; exit 0 ;;
+        *) echo "operator-docker : inconnu : $1 (operator-docker --help)" >&2; exit 2 ;;
+    esac
+    shift
+done
+case "$arch" in ''|amd64|arm64) ;; *) echo "operator-docker : --arch amd64 ou arm64" >&2; exit 2 ;; esac
+[[ -z "$image" || "$image" =~ ^[a-z0-9][a-z0-9._/-]*(:[A-Za-z0-9._-]+)?$ ]] || { echo "operator-docker : nom d'image invalide : $image" >&2; exit 2; }
+: "${image:=operator-full:$profil}"
+case "$sortie" in /*) ;; *) sortie="$PWD/$sortie" ;; esac
+
+if [ "$cmd" = check ]; then etape "la machine"; verifier "$arch"; exit; fi
+[ "$DRY" = 1 ] && echo "operator-docker : --dry-run : les étapes, rien n'est fait"
+etape "la machine"
+if ! verifier "$arch"; then [ "$DRY" = 1 ] || { echo "operator-docker : la machine n'est pas prête (ci-dessus)" >&2; exit 1; }; fi
+of="$(operator_full)"
+etape "l'image $image, profil $profil${arch:+, $arch} : operator-full docker"
+opts=(--image "$image" --sortie "$sortie"); [ -n "$arch" ] && opts+=(--arch "$arch"); [ "$DRY" = 1 ] && opts+=(--dry-run)
+echo "  + $of docker $profil ${opts[*]}"
+"$of" docker "$profil" "${opts[@]}"
+[ "$sauve" = 1 ] && sauver "$image" "$sortie"
+echo; echo "lancer : docker run --rm -it $image"

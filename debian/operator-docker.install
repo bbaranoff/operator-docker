@@ -1,0 +1,2 @@
+operator-docker usr/bin
+osmo-build-docker usr/bin
