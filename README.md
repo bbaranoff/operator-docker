@@ -3,8 +3,13 @@
 The Docker image of the GSM bench (ubuntu:24.04), from **one command** and the packages of the PPA:
 nothing is compiled when the PPA has them.
 
+The packages are in the apt repository of c54x.org (Ubuntu 24.04; « the PPA » below: it replaces the
+Launchpad PPA `ppa:pl4ystore/ppa`, see [osmo-ppa](https://github.com/bbaranoff/osmo-ppa)).
+
 ```sh
-sudo add-apt-repository -y ppa:pl4ystore/ppa && sudo apt install operator-docker
+sudo curl -fsSL https://c54x.org/git/api/packages/c54x/debian/repository.key -o /etc/apt/keyrings/c54x.asc
+echo "deb [signed-by=/etc/apt/keyrings/c54x.asc] https://c54x.org/git/api/packages/c54x/debian noble main" | sudo tee /etc/apt/sources.list.d/c54x.list
+sudo apt update && sudo apt install operator-docker
 operator-docker check                         # docker and its daemon, the disk (buildx, qemu-user-static for --arch)
 operator-docker full                          # dsp | grgsm | full (default) -> image operator-full:full
 operator-docker dsp --arch arm64 --save       # an arm64 image (buildx + qemu-user-static), and ./docker/operator-full_dsp.tar.gz
